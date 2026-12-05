@@ -1,0 +1,19 @@
+{
+  "name": "暗号資産帳簿",
+  "short_name": "暗号資産帳簿",
+  "description": "暗号資産の取引帳簿・損益計算・相場観察",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#061323",
+  "theme_color": "#071629",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
