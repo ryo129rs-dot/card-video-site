@@ -125,7 +125,9 @@ const PRESET={
   stellar:{symbol:'XLM',name:'ステラルーメン'},tether:{symbol:'USDT',name:'テザー'}
 };
 const TYPES={buy:'購入',sell:'売却',receive:'受取',send:'送付'};
-const fresh=()=>({txs:[],coins:{},watch:['bitcoin','ethereum','ripple','solana','dogecoin'],method:'moving',prices:{},fetchedAt:0,seq:1});
+const OWN={personal:'個人',company:'会社'},SCOPE={all:'全体',personal:'個人',company:'会社'};
+const own=t=>t.owner==='company'?'company':'personal';
+const fresh=()=>({txs:[],coins:{},watch:['bitcoin','ethereum','ripple','solana','dogecoin'],method:'moving',scope:'all',prices:{},fetchedAt:0,seq:1});
 let S=load();
 let tab='home', ledgerCoin='', pnlYear='', fetchErr='', loading=false;
 const chartCache={};
@@ -186,11 +188,22 @@ function computeCoin(list,method){
   return {qty:q,cost:c,avg:q>0?c/q:0,years,short};
 }
 const sortedTxs=()=>S.txs.slice().sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:a.id-b.id);
-function computeAll(){
-  const by={};sortedTxs().forEach(t=>(by[t.coin]||(by[t.coin]=[])).push(t));
-  const out={};for(const id in by)out[id]=computeCoin(by[id],S.method);
+// 個人と会社は別々の帳簿として原価計算し、「全体」は両者の単純合算
+function computeAll(sc){
+  sc=sc||S.scope;const out={},all=sortedTxs();
+  (sc==='all'?['personal','company']:[sc]).forEach(o=>{
+    const by={};all.forEach(t=>{if(own(t)===o)(by[t.coin]||(by[t.coin]=[])).push(t);});
+    for(const id in by){
+      const r=computeCoin(by[id],S.method),a=out[id];
+      if(!a){out[id]=r;continue;}
+      a.qty+=r.qty;a.cost+=r.cost;a.short=a.short||r.short;a.avg=a.qty>0?a.cost/a.qty:0;
+      for(const y in r.years){const d=a.years[y]||(a.years[y]={proceeds:0,cos:0,pnl:0,income:0});for(const k in d)d[k]+=r.years[y][k];}
+    }
+  });
   return out;
 }
+const scoped=()=>S.txs.filter(t=>S.scope==='all'||own(t)===S.scope);
+const scopeSeg=()=>`<div class="seg" id="sseg" style="margin-bottom:12px">${Object.keys(SCOPE).map(k=>`<button data-s="${k}" class="${k===S.scope?'on':''}">${SCOPE[k]}</button>`).join('')}</div>`;
 
 /* ---------- 相場取得 ---------- */
 async function api(path){
@@ -282,8 +295,8 @@ function vHome(){
   const real=Object.values(all).reduce((s,h)=>s+(h.years[y]?h.years[y].pnl:0),0);
   const missing=rows.length-priced.length;
   const short=Object.keys(all).filter(id=>all[id].short);
-  let h=short.length?`<div class="warn">⚠ ${short.map(id=>esc(coin(id).symbol)).join('・')} は売却・送付数量が保有数量を超えています。帳簿の入力漏れを確認してください。</div>`:'';
-  h+=`<div class="card hero"><h2>評価額合計</h2><div class="big">${yen(total)}</div>
+  let h=scopeSeg()+(short.length?`<div class="warn">⚠ ${short.map(id=>esc(coin(id).symbol)).join('・')} は売却・送付数量が保有数量を超えています。帳簿の入力漏れを確認してください。</div>`:'');
+  h+=`<div class="card hero"><h2>評価額合計（${SCOPE[S.scope]}）</h2><div class="big">${yen(total)}</div>
     <div class="kv"><div><small>含み損益</small><b class="${cls(un)}">${syen(un)}${cost>0?' ('+pct(un/cost*100)+')':''}</b></div>
     <div><small>24時間の変動</small><b class="${cls(d24)}">${syen(d24)}</b></div>
     <div><small>取得原価</small><b>${yen(cost)}</b></div>
@@ -297,7 +310,7 @@ function vHome(){
   }
   h+=`<div class="card"><h2>保有銘柄</h2>${rows.length?rows.map(r=>`<button class="row" data-act="detail" data-id="${esc(r.id)}">${badge(r.id)}
     <span class="grow"><div class="name">${esc(coin(r.id).name)}</div><div class="sub">${qty(r.h.qty)} ${esc(coin(r.id).symbol)}・平均 ${price(r.h.avg)}</div></span>
-    <span class="num"><div><b>${r.val==null?'—':yen(r.val)}</b></div><div class="sub ${r.un==null?'':cls(r.un)}">${r.un==null?'相場未取得':syen(r.un)+' ('+pct(r.h.cost>0?r.un/r.h.cost*100:null)+')'}</div></span></button>`).join(''):'<div class="empty">現在の保有はありません</div>'}</div>`;
+    <span class="num"><div><b>${r.val==null?'—':yen(r.val)}</b></div><div class="sub ${r.un==null?'':cls(r.un)}">${r.un==null?'相場未取得':syen(r.un)+' ('+pct(r.h.cost>0?r.un/r.h.cost*100:null)+')'}</div></span></button>`).join(''):`<div class="empty">${SCOPE[S.scope]}の保有はありません</div>`}</div>`;
   return h;
 }
 function vMarket(){
@@ -313,36 +326,40 @@ function vMarket(){
 }
 function vLedger(){
   if(!S.txs.length)return `<div class="card empty">取引はまだありません<div class="btns"><button class="btn" data-act="add">取引を記録</button></div></div>`;
-  const ids=[...new Set(S.txs.map(t=>t.coin))];
-  const list=sortedTxs().reverse().filter(t=>!ledgerCoin||t.coin===ledgerCoin);
-  let h=`<label class="f"><select id="lf"><option value="">すべての銘柄</option>${ids.map(id=>`<option value="${esc(id)}"${id===ledgerCoin?' selected':''}>${esc(coin(id).symbol)} — ${esc(coin(id).name)}</option>`).join('')}</select></label>`;
+  const ids=[...new Set(scoped().map(t=>t.coin))];
+  if(!ids.includes(ledgerCoin))ledgerCoin='';
+  const list=sortedTxs().reverse().filter(t=>(S.scope==='all'||own(t)===S.scope)&&(!ledgerCoin||t.coin===ledgerCoin));
+  let h=scopeSeg();
+  if(!list.length)return h+`<div class="card empty">${SCOPE[S.scope]}の取引はまだありません<div class="btns"><button class="btn" data-act="add">取引を記録</button></div></div>`;
+  h+=`<label class="f"><select id="lf"><option value="">すべての銘柄</option>${ids.map(id=>`<option value="${esc(id)}"${id===ledgerCoin?' selected':''}>${esc(coin(id).symbol)} — ${esc(coin(id).name)}</option>`).join('')}</select></label>`;
   let cur='';
   list.forEach(t=>{
     const m=t.date.slice(0,7);
     if(m!==cur){if(cur)h+='</div>';cur=m;h+=`<div class="month">${m.slice(0,4)}年${+m.slice(5)}月</div><div class="card" style="padding:4px 12px">`;}
     const amt=t.qty*t.price;
     h+=`<button class="row" data-act="edit" data-id="${t.id}"><span class="tag ${t.type}">${TYPES[t.type]}</span>
-      <span class="grow"><div class="name">${esc(coin(t.coin).symbol)} <span style="font-weight:400">${qty(t.qty)}</span></div><div class="sub">${+t.date.slice(8)}日・@${price(t.price)}${t.memo?'・'+esc(t.memo):''}</div></span>
+      <span class="grow"><div class="name">${esc(coin(t.coin).symbol)} <span style="font-weight:400">${qty(t.qty)}</span></div><div class="sub">${+t.date.slice(8)}日${S.scope==='all'?'・'+OWN[own(t)]:''}・@${price(t.price)}${t.memo?'・'+esc(t.memo):''}</div></span>
       <span class="num"><div><b>${t.type==='send'?'—':yen(amt)}</b></div><div class="sub">${t.fee?'手数料 '+yen(t.fee):''}</div></span></button>`;
   });
   return h+(cur?'</div>':'');
 }
 function vPnl(){
   const all=computeAll();
-  const years=[...new Set(S.txs.map(t=>t.date.slice(0,4)))].sort().reverse();
-  if(!years.length)return '<div class="card empty">取引を記録すると年ごとの実現損益を集計します</div>';
+  const years=[...new Set(scoped().map(t=>t.date.slice(0,4)))].sort().reverse();
+  if(!S.txs.length)return '<div class="card empty">取引を記録すると年ごとの実現損益を集計します</div>';
+  if(!years.length)return scopeSeg()+`<div class="card empty">${SCOPE[S.scope]}の取引はまだありません</div>`;
   if(!years.includes(pnlYear))pnlYear=years[0];
   const rows=Object.keys(all).map(id=>({id,y:all[id].years[pnlYear]})).filter(r=>r.y&&(r.y.proceeds||r.y.income||r.y.pnl));
   const T=rows.reduce((s,r)=>({proceeds:s.proceeds+r.y.proceeds,cos:s.cos+r.y.cos,pnl:s.pnl+r.y.pnl,income:s.income+r.y.income}),{proceeds:0,cos:0,pnl:0,income:0});
-  return `<div class="two"><label class="f">対象年<select id="py">${years.map(y=>`<option${y===pnlYear?' selected':''}>${y}</option>`).join('')}</select></label>
+  return scopeSeg()+`<div class="two"><label class="f">対象年<select id="py">${years.map(y=>`<option${y===pnlYear?' selected':''}>${y}</option>`).join('')}</select></label>
     <label class="f">計算方法<select id="pm"><option value="moving"${S.method==='moving'?' selected':''}>移動平均法</option><option value="total"${S.method==='total'?' selected':''}>総平均法</option></select></label></div>
-    <div class="card hero"><h2>${pnlYear}年 実現損益</h2><div class="big ${cls(T.pnl)}">${syen(T.pnl)}</div>
+    <div class="card hero"><h2>${pnlYear}年 実現損益（${SCOPE[S.scope]}）</h2><div class="big ${cls(T.pnl)}">${syen(T.pnl)}</div>
     <div class="kv"><div><small>売却額（手数料控除後）</small><b>${yen(T.proceeds)}</b></div><div><small>売却原価</small><b>${yen(T.cos)}</b></div>
     <div><small>受取による収入</small><b>${yen(T.income)}</b></div><div><small>損益＋受取収入</small><b class="${cls(T.pnl+T.income)}">${syen(T.pnl+T.income)}</b></div></div></div>
     <div class="card"><h2>銘柄別</h2>${rows.length?`<div class="tscroll"><table><thead><tr><th>銘柄</th><th>売却額</th><th>売却原価</th><th>実現損益</th><th>受取収入</th></tr></thead><tbody>
     ${rows.map(r=>`<tr><td>${esc(coin(r.id).symbol)}</td><td class="num">${yen(r.y.proceeds)}</td><td class="num">${yen(r.y.cos)}</td><td class="num ${cls(r.y.pnl)}">${syen(r.y.pnl)}</td><td class="num">${yen(r.y.income)}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td>合計</td><td class="num">${yen(T.proceeds)}</td><td class="num">${yen(T.cos)}</td><td class="num ${cls(T.pnl)}">${syen(T.pnl)}</td><td class="num">${yen(T.income)}</td></tr></tfoot></table></div>`:'<div class="empty">この年の売却・受取はありません</div>'}</div>
-    <p class="hint">※ 参考値です。暗号資産同士の交換は「売却」と「購入」を時価で2件記録してください。確定申告の際は取引所の年間取引報告書や税理士等でご確認ください。</p>`;
+    <p class="hint">※ 参考値です。個人と会社は別々の帳簿として計算し、「全体」は両者の合算です。暗号資産同士の交換は「売却」と「購入」を時価で2件記録してください。確定申告の際は取引所の年間取引報告書や税理士等でご確認ください。</p>`;
 }
 function vSettings(){
   return `<div class="card"><h2>取得単価の計算方法</h2><div class="seg" id="mseg"><button data-m="moving" class="${S.method==='moving'?'on':''}">移動平均法</button><button data-m="total" class="${S.method==='total'?'on':''}">総平均法</button></div>
@@ -367,7 +384,7 @@ function openDetail(id){
     <div class="seg" id="rng" style="margin:12px 0 8px">${[[1,'24時間'],[7,'7日'],[30,'30日'],[365,'1年']].map(([d,l])=>`<button data-d="${d}" class="${d===dDays?'on':''}">${l}</button>`).join('')}</div>
     <div class="chart" id="chart"><div class="empty">読み込み中…</div></div>
     ${m?`<div class="kv"><div><small>24時間 高値</small><b>${price(m.hi)}</b></div><div><small>24時間 安値</small><b>${price(m.lo)}</b></div><div style="grid-column:1/3"><small>時価総額</small><b>${m.cap?yen(m.cap):'—'}</b></div></div>`:''}</div>
-    ${h&&h.qty>0?`<div class="card"><h2>保有状況</h2><div class="kv" style="margin-top:0"><div><small>保有数量</small><b>${qty(h.qty)} ${esc(k.symbol)}</b></div><div><small>平均取得単価</small><b>${price(h.avg)}</b></div>
+    ${h&&h.qty>0?`<div class="card"><h2>保有状況（${SCOPE[S.scope]}）</h2><div class="kv" style="margin-top:0"><div><small>保有数量</small><b>${qty(h.qty)} ${esc(k.symbol)}</b></div><div><small>平均取得単価</small><b>${price(h.avg)}</b></div>
       <div><small>評価額</small><b>${val==null?'—':yen(val)}</b></div><div><small>含み損益</small><b class="${val==null?'':cls(val-h.cost)}">${val==null?'—':syen(val-h.cost)+' ('+pct(h.cost>0?(val-h.cost)/h.cost*100:null)+')'}</b></div></div></div>`:''}
     <div class="btns"><button class="btn" data-act="add" data-id="${esc(id)}">取引を記録</button>
     ${S.watch.includes(id)?`<button class="btn ghost" data-act="unwatch" data-id="${esc(id)}">ウォッチから外す</button>`:`<button class="btn ghost" data-act="watch" data-id="${esc(id)}">ウォッチに追加</button>`}</div>`);
@@ -389,9 +406,11 @@ function openForm(t,preCoin){
   editId=t?t.id:0;
   const ids=[...new Set([...(t?[t.coin]:[]),...(preCoin?[preCoin]:[]),...S.txs.map(x=>x.coin),...S.watch,...Object.keys(PRESET)])];
   const sel=t?t.coin:preCoin||ledgerCoin||ids[0],ty=t?t.type:'buy';
+  const ow=t?own(t):S.scope!=='all'?S.scope:S.lastOwner==='company'?'company':'personal';
   openSheet(`<div class="shead"><button class="x" data-act="close" aria-label="閉じる">✕</button><h1>${t?'取引を編集':'取引を記録'}</h1></div>
     <form id="tx" class="card" novalidate>
     <div class="seg" id="tseg" style="margin-bottom:14px">${Object.keys(TYPES).map(k=>`<button type="button" data-t="${k}" class="${k===ty?'on':''}">${TYPES[k]}</button>`).join('')}</div>
+    <div class="f" style="margin-bottom:4px">保有区分</div><div class="seg" id="oseg" style="margin-bottom:14px">${Object.keys(OWN).map(k=>`<button type="button" data-o="${k}" class="${k===ow?'on':''}">${OWN[k]}</button>`).join('')}</div>
     <div class="two"><label class="f">日付<input type="date" name="date" value="${t?t.date:today()}" max="${today()}" required></label>
     <label class="f">銘柄<select name="coin">${ids.map(id=>`<option value="${esc(id)}"${id===sel?' selected':''}>${esc(coin(id).symbol)} — ${esc(coin(id).name)}</option>`).join('')}</select></label></div>
     <label class="f">数量<input name="qty" inputmode="decimal" placeholder="0.01" value="${t?t.qty:''}" autocomplete="off"></label>
@@ -423,12 +442,12 @@ function submitForm(){
   if(ty==='send'&&isNaN(p))p=0;
   if(!(p>=0))return toast('単価を正しく入力してください');
   if(fee<0)return toast('手数料を正しく入力してください');
-  const t={id:editId||S.seq++,date:f.date.value,type:ty,coin:f.coin.value,qty:q,price:p,fee,memo:f.memo.value.trim()};
+  const t={id:editId||S.seq++,owner:document.querySelector('#oseg .on').dataset.o,date:f.date.value,type:ty,coin:f.coin.value,qty:q,price:p,fee,memo:f.memo.value.trim()};
   const before=S.txs.slice();
   if(editId)S.txs=S.txs.map(x=>x.id===editId?t:x);else S.txs.push(t);
-  if(computeAll()[t.coin].short&&!confirm('売却・送付の数量が、その時点の保有数量を超えています。このまま記録しますか？')){S.txs=before;if(!editId)S.seq--;return;}
+  if(computeAll(t.owner)[t.coin].short&&!confirm('売却・送付の数量が、その時点の'+OWN[t.owner]+'の保有数量を超えています。このまま記録しますか？')){S.txs=before;if(!editId)S.seq--;return;}
   if(!PRESET[t.coin]&&!S.coins[t.coin])S.coins[t.coin]=coin(t.coin);
-  save();toast(editId?'更新しました':'記録しました');closeSheet();
+  S.lastOwner=t.owner;save();toast(editId?'更新しました':'記録しました');closeSheet();
   if(!S.prices[t.coin])refresh();
 }
 
@@ -455,7 +474,7 @@ function download(name,text,type){
 }
 function exportCsv(){
   const q=s=>'"'+String(s).replace(/"/g,'""')+'"';
-  const rows=[['日付','種別','銘柄','数量','単価(円)','金額(円)','手数料(円)','メモ']].concat(sortedTxs().map(t=>[t.date,TYPES[t.type],coin(t.coin).symbol,t.qty,t.price,Math.round(t.qty*t.price),t.fee||0,/^[=+\-@]/.test(t.memo||'')?"'"+t.memo:t.memo||'']));
+  const rows=[['日付','区分','種別','銘柄','数量','単価(円)','金額(円)','手数料(円)','メモ']].concat(sortedTxs().map(t=>[t.date,OWN[own(t)],TYPES[t.type],coin(t.coin).symbol,t.qty,t.price,Math.round(t.qty*t.price),t.fee||0,/^[=+\-@]/.test(t.memo||'')?"'"+t.memo:t.memo||'']));
   download('crypto-ledger-'+today()+'.csv','﻿'+rows.map(r=>r.map(q).join(',')).join('\r\n'),'text/csv');
 }
 function importJson(file){
@@ -465,7 +484,7 @@ function importJson(file){
       const d=JSON.parse(r.result);
       if(!d||!Array.isArray(d.txs))throw 0;
       const txs=d.txs.filter(t=>t&&TYPES[t.type]&&/^\d{4}-\d{2}-\d{2}$/.test(t.date)&&typeof t.coin==='string'&&t.qty>0&&t.price>=0)
-        .map((t,i)=>({id:i+1,date:t.date,type:t.type,coin:t.coin,qty:+t.qty,price:+t.price,fee:+t.fee||0,memo:String(t.memo||'').slice(0,80)}));
+        .map((t,i)=>({id:i+1,owner:own(t),date:t.date,type:t.type,coin:t.coin,qty:+t.qty,price:+t.price,fee:+t.fee||0,memo:String(t.memo||'').slice(0,80)}));
       if(!confirm(`取引 ${txs.length} 件を読み込み、現在のデータ（${S.txs.length} 件）を置き換えます。よろしいですか？`))return;
       const coins={};if(d.coins&&typeof d.coins==='object')for(const k in d.coins){const c=d.coins[k];if(c&&c.symbol)coins[k]={symbol:String(c.symbol).slice(0,12),name:String(c.name||k).slice(0,60)};}
       S=Object.assign(fresh(),{txs,coins,seq:txs.length+1,method:d.method==='total'?'total':'moving',watch:Array.isArray(d.watch)?d.watch.filter(x=>typeof x==='string').slice(0,100):fresh().watch});
@@ -477,8 +496,8 @@ function importJson(file){
 function sample(){
   const y=new Date().getFullYear(),d=(yy,m,dd)=>yy+'-'+String(m).padStart(2,'0')+'-'+String(dd).padStart(2,'0');
   [[d(y-1,3,12),'buy','bitcoin',0.02,9800000,490,'サンプル'],[d(y-1,7,3),'buy','ethereum',0.5,480000,360,'サンプル'],[d(y-1,11,20),'sell','bitcoin',0.005,14200000,107,'サンプル'],
-   [d(y,1,15),'buy','bitcoin',0.01,15100000,227,'サンプル'],[d(y,2,8),'buy','ripple',500,380,285,'サンプル'],[d(y,4,2),'receive','ethereum',0.01,520000,0,'ステーキング報酬（サンプル）'],[d(y,5,18),'sell','ripple',200,420,126,'サンプル']]
-  .forEach(a=>{if(a[0]<=today())S.txs.push({id:S.seq++,date:a[0],type:a[1],coin:a[2],qty:a[3],price:a[4],fee:a[5],memo:a[6]});});
+   [d(y,1,15),'buy','bitcoin',0.01,15100000,227,'サンプル',1],[d(y,2,8),'buy','ripple',500,380,285,'サンプル',1],[d(y,4,2),'receive','ethereum',0.01,520000,0,'ステーキング報酬（サンプル）'],[d(y,5,18),'sell','ripple',200,420,126,'サンプル',1]]
+  .forEach(a=>{if(a[0]<=today())S.txs.push({id:S.seq++,owner:a[7]?'company':'personal',date:a[0],type:a[1],coin:a[2],qty:a[3],price:a[4],fee:a[5],memo:a[6]});});
   save();render();refresh();
 }
 
@@ -487,9 +506,10 @@ document.getElementById('tabs').addEventListener('click',e=>{const b=e.target.cl
 document.getElementById('fab').addEventListener('click',()=>openForm());
 document.getElementById('file').addEventListener('change',e=>{if(e.target.files[0])importJson(e.target.files[0]);e.target.value='';});
 document.addEventListener('click',e=>{
-  const sg=e.target.closest('#tseg button,#rng button,#mseg button');
+  const sg=e.target.closest('#tseg button,#rng button,#mseg button,#sseg button,#oseg button');
   if(sg){
     if(sg.dataset.m){S.method=sg.dataset.m;save();render();return;}
+    if(sg.dataset.s){S.scope=sg.dataset.s;save();render();return;}
     sg.parentNode.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b===sg));
     if(sg.dataset.t)formSync();
     if(sg.dataset.d){dDays=+sg.dataset.d;document.getElementById('chart').innerHTML='<div class="empty">読み込み中…</div>';loadChart();}
